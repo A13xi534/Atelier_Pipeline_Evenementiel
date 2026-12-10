@@ -6,7 +6,7 @@
 
 | Login GitHub | Rôle(s) | Prénom Nom |
 |---|---|---|
-| @LOGIN_API | API | <nom prénom> |
+| @yvngxjunior | API | Charlestone-Junior MAPAKOU |
 | @LOGIN_WORKER | Worker | <nom prénom> |
 | @A13xi534 | Plateforme, CI & Ops | Alexis Delporte |
 
