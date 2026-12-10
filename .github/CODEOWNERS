@@ -9,15 +9,15 @@
 /worker/                 @kemixx
 
 # Rôle 3 — Plateforme
-/infra/                  @A13xi534
-/compose.yml             @A13xi534
-/stack.yml               @A13xi534
+/infra/                  @Stormrider78
+/compose.yml             @Stormrider78
+/stack.yml               @Stormrider78
 
 # Rôle 4 — CI & Ops
 /.github/workflows/      @A13xi534
 /observability/          @A13xi534
 
 # Fichiers communs : toute l'équipe
-/docs/                   @yvngxjunior @kemixx @A13xi534
-/tests/                  @yvngxjunior @kemixx @A13xi534
-/RENDU.md                @yvngxjunior @kemixx @A13xi534
+/docs/                   @yvngxjunior @kemixx @Stormrider78 @A13xi534
+/tests/                  @yvngxjunior @kemixx @Stormrider78 @A13xi534
+/RENDU.md                @yvngxjunior @kemixx @Stormrider78 @A13xi534

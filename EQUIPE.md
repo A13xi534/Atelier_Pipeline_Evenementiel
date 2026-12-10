@@ -8,7 +8,8 @@
 |---|---|---|
 | @yvngxjunior | API | Charlestone-Junior MAPAKOU |
 | @kemixx | Worker | Kemi Mav |
-| @A13xi534 | Plateforme, CI & Ops | Alexis Delporte |
+| @Stormrider78 | Plateforme | Axel LÊ HÛU |
+| @A13xi534 | CI & Ops | Alexis Delporte |
 
 <!--
 Règles :
