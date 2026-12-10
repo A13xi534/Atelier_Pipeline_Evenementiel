@@ -1,15 +1,14 @@
 # 👥 Équipe
 
-**Nom de l'équipe** : <nom de l'équipe>
+**Nom de l'équipe** : Equipe ACM
 
-**Dépôt** : https://github.com/<owner>/<repo>
+**Dépôt** : https://github.com/A13xi534/Atelier_Pipeline_Evenementiel
 
 | Login GitHub | Rôle(s) | Prénom Nom |
 |---|---|---|
 | @LOGIN_API | API | <nom prénom> |
 | @LOGIN_WORKER | Worker | <nom prénom> |
-| @LOGIN_INFRA | Plateforme | <nom prénom> |
-| @LOGIN_OPS | CI & Ops | <nom prénom> |
+| @A13xi534 | Plateforme, CI & Ops | Alexis Delporte |
 
 <!--
 Règles :
