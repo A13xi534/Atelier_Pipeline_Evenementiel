@@ -1,2 +1,4 @@
-boto3==1.44.17
-prometheus-client==0.26.0
+boto3
+prometheus-client
+pytest
+moto[s3,sqs,dynamodb]
