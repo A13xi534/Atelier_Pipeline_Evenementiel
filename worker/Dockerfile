@@ -1,23 +1,21 @@
-FROM python:3.12-slim AS builder
-WORKDIR /app
+
+FROM python:3.12.16-trixie AS builder
+WORKDIR /build
 COPY requirements.txt .
-RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
+RUN python -m venv /opt/venv \
+    && /opt/venv/bin/pip install --no-cache-dir -r requirements.txt \
+    && find /opt/venv -type d -name "pycache" -exec rm -rf {} +
 
-FROM python:3.12-slim AS runtime
+FROM python:3.12.16-slim-trixie
+ENV PATH="/opt/venv/bin:$PATH" \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1
 WORKDIR /app
-
-RUN useradd -u 10001 -r -s /bin/false appuser \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends curl \
-    && rm -rf /var/lib/apt/lists/*
-
-COPY --from=builder /install /usr/local
+RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin appuser
+COPY --from=builder /opt/venv /opt/venv
 COPY worker.py .
-
 USER 10001
 EXPOSE 9100
-
 HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 \
-  CMD curl -fsS http://localhost:9100/metrics || exit 1
-
-CMD ["python", "-u", "worker.py"]
+  CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9100/metrics', timeout=2)"]
+CMD ["python", "worker.py"]

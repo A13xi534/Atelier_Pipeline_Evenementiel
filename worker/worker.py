@@ -1,190 +1,172 @@
-from __future__ import annotations
+"""Worker du pipeline : consomme la queue SQS, analyse le fichier S3, écrit le résultat dans DynamoDB.
+
+Contrat : voir docs/CONTRAT.md (source de vérité partagée avec l'API).
+"""
 
 import hashlib
 import json
+import logging
 import os
 import signal
-from dataclasses import dataclass
-from typing import Any
+import time
+from datetime import UTC, datetime
 
 import boto3
+from botocore.config import Config
 from botocore.exceptions import ClientError
 from prometheus_client import Counter, Histogram, start_http_server
 
+BUCKET_NAME = os.environ.get("BUCKET_NAME", "uploads")
+QUEUE_NAME = os.environ.get("QUEUE_NAME", "jobs")
+TABLE_NAME = os.environ.get("TABLE_NAME", "results")
+METRICS_PORT = int(os.environ.get("METRICS_PORT", "9100"))
+SECRETS_DIR = os.environ.get("SECRETS_DIR", "/run/secrets")
 
-class MissingFileError(Exception):
-    pass
+logging.basicConfig(level=logging.INFO, format="%(asctime)s worker %(levelname)s %(message)s")
+log = logging.getLogger("worker")
 
-
-class InvalidMessageError(Exception):
-    pass
-
-
-@dataclass(frozen=True)
-class Config:
-    region: str
-    endpoint_url: str | None
-    bucket: str
-    queue_url: str
-    table_name: str
-    metrics_port: int = 9100
-    wait_time: int = 10
-
-    @classmethod
-    def from_env(cls) -> Config:
-        endpoint = os.getenv("AWS_ENDPOINT_URL") or os.getenv("FLOCI_ENDPOINT_URL")
-        return cls(
-            region=os.getenv("AWS_DEFAULT_REGION", "us-east-1"),
-            endpoint_url=endpoint or None,
-            bucket=os.getenv("S3_BUCKET", "nova-rapports"),
-            queue_url=os.getenv("SQS_QUEUE_URL", ""),
-            table_name=os.getenv("DYNAMODB_TABLE", "rapports_jobs"),
-            metrics_port=int(os.getenv("METRICS_PORT", "9100")),
-            wait_time=int(os.getenv("SQS_WAIT_TIME", "10")),
-        )
+JOBS_PROCESSED = Counter("jobs_processed_total", "Nombre total de jobs traités avec succès")
+JOBS_FAILED = Counter("jobs_failed_total", "Nombre total de jobs en échec")
+PROCESSING_SECONDS = Histogram("job_processing_seconds", "Durée de traitement d'un job en secondes")
 
 
-jobs_processed_total = Counter("jobs_processed_total", "Jobs traités avec succès")
-jobs_failed_total = Counter("jobs_failed_total", "Jobs échoués", ["reason"])
-job_processing_seconds = Histogram("job_processing_seconds", "Durée de traitement d'un job")
+class PermanentError(Exception):
+    """Erreur définitive (fichier absent...) : inutile de réessayer le message."""
 
 
-def compute_stats(content: bytes) -> dict[str, Any]:
-    sha256 = hashlib.sha256(content).hexdigest()
-    if not content:
-        return {"lines": 0, "words": 0, "bytes": 0, "sha256": sha256}
+running = True
 
-    text = content.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+
+def stop(signum, _frame):
+    """SIGTERM (docker stop, rolling update) : on finit le message en cours puis on sort."""
+    global running
+    log.info("signal %s reçu, arrêt après le message en cours", signum)
+    running = False
+
+
+def read_secret(name, env_var):
+    """Lit un Docker secret (/run/secrets/<name>), sinon la variable d'environnement."""
+    try:
+        with open(os.path.join(SECRETS_DIR, name), encoding="utf-8") as f:
+            return f.read().strip()
+    except FileNotFoundError:
+        return os.environ.get(env_var)
+
+
+def aws(service, kind="client"):
+    """Crée un client (ou une ressource) boto3 pointant vers Floci."""
+    factory = boto3.client if kind == "client" else boto3.resource
+    return factory(
+        service,
+        endpoint_url=os.environ.get("AWS_ENDPOINT_URL"),
+        region_name=os.environ.get("AWS_DEFAULT_REGION", "us-east-1"),
+        aws_access_key_id=read_secret("aws_access_key_id", "AWS_ACCESS_KEY_ID"),
+        aws_secret_access_key=read_secret("aws_secret_access_key", "AWS_SECRET_ACCESS_KEY"),
+        config=Config(connect_timeout=2, read_timeout=15, retries={"max_attempts": 2}),
+    )
+
+
+def compute_stats(data):
+    """Calcule les statistiques du contrat pour le contenu `data` (bytes)."""
+    text = data.decode("utf-8", errors="replace")
     return {
         "lines": len(text.splitlines()),
         "words": len(text.split()),
-        "bytes": len(content),
-        "sha256": sha256,
+        "bytes": len(data),
+        "sha256": hashlib.sha256(data).hexdigest(),
     }
 
 
-def _parse_body(body: str) -> tuple[str, str]:
+def process(body, s3, table):
+    """Traite un message SQS. Lève PermanentError si le job ne pourra jamais réussir."""
+    payload = json.loads(body)
+    job_id = payload["job_id"]
+    bucket = payload["bucket"]
+    key = payload["key"]
+
     try:
-        data = json.loads(body)
-    except (TypeError, json.JSONDecodeError) as exc:
-        raise InvalidMessageError("JSON invalide") from exc
-
-    if not isinstance(data, dict):
-        raise InvalidMessageError("Le message doit être un objet JSON")
-
-    job_id = data.get("job_id")
-    s3_key = data.get("s3_key") or data.get("key")
-    if not isinstance(job_id, str) or not job_id:
-        raise InvalidMessageError("job_id manquant")
-    if not isinstance(s3_key, str) or not s3_key:
-        raise InvalidMessageError("s3_key manquant")
-    return job_id, s3_key
-
-
-def _set_status(table: Any, job_id: str, status: str, **extra: Any) -> None:
-    expr_parts = ["#st = :status"]
-    names = {"#st": "status"}
-    values: dict[str, Any] = {":status": status}
-
-    for idx, (k, v) in enumerate(extra.items()):
-        attr_name = f"#f{idx}"
-        attr_val = f":v{idx}"
-        expr_parts.append(f"{attr_name} = {attr_val}")
-        names[attr_name] = k
-        values[attr_val] = v
-
-    table.update_item(
-        Key={"job_id": job_id},
-        UpdateExpression="SET " + ", ".join(expr_parts),
-        ExpressionAttributeNames=names,
-        ExpressionAttributeValues=values,
-    )
-
-
-def process(message_body: str, s3_client: Any, table: Any, bucket: str) -> dict[str, Any]:
-    job_id, s3_key = _parse_body(message_body)
-    try:
-        obj = s3_client.get_object(Bucket=bucket, Key=s3_key)
-        content = obj["Body"].read()
+        data = s3.get_object(Bucket=bucket, Key=key)["Body"].read()
     except ClientError as exc:
         code = exc.response.get("Error", {}).get("Code", "")
-        if code in {"NoSuchKey", "404", "NotFound"}:
-            raise MissingFileError(f"Fichier absent : {s3_key}") from exc
+        if code in ("NoSuchKey", "404", "NotFound"):
+            raise PermanentError(f"fichier S3 introuvable : {key}") from exc
         raise
 
-    stats = compute_stats(content)
-    _set_status(table, job_id, "DONE", **stats)
-    return stats
-
-
-def _delete_msg(sqs_client: Any, queue_url: str, message: dict[str, Any]) -> None:
-    handle = message.get("ReceiptHandle")
-    if handle and queue_url:
-        sqs_client.delete_message(QueueUrl=queue_url, ReceiptHandle=handle)
-
-
-def handle(message: dict[str, Any], s3_client: Any, sqs_client: Any, table: Any, cfg: Config) -> str:
-    body = message.get("Body", "")
-    try:
-        with job_processing_seconds.time():
-            process(body, s3_client=s3_client, table=table, bucket=cfg.bucket)
-        jobs_processed_total.inc()
-        _delete_msg(sqs_client, cfg.queue_url, message)
-        return "done"
-    except MissingFileError as exc:
-        jobs_failed_total.labels(reason="missing_file").inc()
-        try:
-            job_id, _ = _parse_body(body)
-            _set_status(table, job_id, "FAILED", error=str(exc))
-        except InvalidMessageError:
-            pass
-        _delete_msg(sqs_client, cfg.queue_url, message)
-        return "failed"
-    except InvalidMessageError:
-        jobs_failed_total.labels(reason="invalid_message").inc()
-        return "retry"
-    except Exception:
-        jobs_failed_total.labels(reason="error").inc()
-        return "retry"
-
-
-def _build_clients(cfg: Config) -> tuple[Any, Any, Any]:
-    kwargs: dict[str, Any] = {"region_name": cfg.region}
-    if cfg.endpoint_url:
-        kwargs["endpoint_url"] = cfg.endpoint_url
-    return (
-        boto3.client("s3", **kwargs),
-        boto3.client("sqs", **kwargs),
-        boto3.resource("dynamodb", **kwargs),
+    stats = compute_stats(data)
+    filename = key.rsplit("/", 1)[-1]
+    table.put_item(
+        Item={
+            "job_id": job_id,
+            "status": "DONE",
+            "filename": filename,
+            "processed_at": datetime.now(UTC).isoformat(),
+            **stats,
+        }
     )
 
 
-def run_loop(cfg: Config | None = None) -> None:
-    config = cfg or Config.from_env()
-    stop = False
+def handle(message, sqs, queue_url, s3, table):
+    """Traite un message et décide de son sort : supprimé, FAILED, ou retenté (→ DLQ)."""
+    receipt = message["ReceiptHandle"]
+    try:
+        with PROCESSING_SECONDS.time():
+            process(message["Body"], s3, table)
+        sqs.delete_message(QueueUrl=queue_url, ReceiptHandle=receipt)
+        JOBS_PROCESSED.inc()
+    except PermanentError as exc:
+        log.warning("erreur définitive : %s", exc)
+        try:
+            payload = json.loads(message["Body"])
+            table.put_item(
+                Item={
+                    "job_id": payload["job_id"],
+                    "status": "FAILED",
+                    "error": str(exc),
+                    "processed_at": datetime.now(UTC).isoformat(),
+                }
+            )
+        except Exception as inner_exc:
+            log.error("impossible d'écrire FAILED dans DynamoDB : %s", inner_exc)
+        sqs.delete_message(QueueUrl=queue_url, ReceiptHandle=receipt)
+        JOBS_FAILED.inc()
+    except Exception as exc:
+        log.warning("erreur passagère / message illisible (%s), retry vers DLQ", exc)
+        try:
+            sqs.change_message_visibility(QueueUrl=queue_url, ReceiptHandle=receipt, VisibilityTimeout=0)
+        except Exception as inner_exc:
+            log.error("échec change_message_visibility : %s", inner_exc)
+        JOBS_FAILED.inc()
 
-    def _on_sigterm(_signum: int, _frame: Any) -> None:
-        nonlocal stop
-        stop = True
 
-    signal.signal(signal.SIGTERM, _on_sigterm)
-    signal.signal(signal.SIGINT, _on_sigterm)
+def get_queue_url(sqs):
+    """Attend que la queue existe (l'init infra peut être en retard au démarrage)."""
+    while running:
+        try:
+            return sqs.get_queue_url(QueueName=QUEUE_NAME)["QueueUrl"]
+        except Exception as exc:
+            log.warning("queue %s indisponible (%s), nouvel essai dans 2 s", QUEUE_NAME, exc)
+            time.sleep(2)
+    return None
 
-    start_http_server(config.metrics_port)
-    s3_client, sqs_client, ddb = _build_clients(config)
-    table = ddb.Table(config.table_name)
 
-    while not stop:
-        resp = sqs_client.receive_message(
-            QueueUrl=config.queue_url,
-            MaxNumberOfMessages=5,
-            WaitTimeSeconds=config.wait_time,
-        )
-        for msg in resp.get("Messages", []):
-            handle(msg, s3_client=s3_client, sqs_client=sqs_client, table=table, cfg=config)
-            if stop:
-                break
+def main():
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    start_http_server(METRICS_PORT)
+    sqs, s3 = aws("sqs"), aws("s3")
+    table = aws("dynamodb", "resource").Table(TABLE_NAME)
+    queue_url = get_queue_url(sqs)
+    log.info("en écoute sur %s, métriques sur :%d", queue_url, METRICS_PORT)
+    while running:
+        try:
+            resp = sqs.receive_message(QueueUrl=queue_url, WaitTimeSeconds=10, MaxNumberOfMessages=5)
+            for msg in resp.get("Messages", []):
+                handle(msg, sqs, queue_url, s3, table)
+        except Exception as exc:
+            log.error("erreur dans la boucle de polling : %s", exc)
+            time.sleep(2)
+    log.info("arrêt propre")
 
 
 if __name__ == "__main__":
-    run_loop()
+    main()

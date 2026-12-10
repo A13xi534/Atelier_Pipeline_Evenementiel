@@ -1,68 +1,89 @@
+"""Tests unitaires du worker : AWS est simulé par moto, Floci n'est pas nécessaire."""
+
 import hashlib
 import json
+import os
+import sys
 
 import boto3
+import pytest
 from moto import mock_aws
 
-from worker.worker import Config, compute_stats, handle, jobs_failed_total, jobs_processed_total
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+os.environ.pop("AWS_ENDPOINT_URL", None)
+os.environ.update(AWS_ACCESS_KEY_ID="test", AWS_SECRET_ACCESS_KEY="test", AWS_DEFAULT_REGION="us-east-1")
+
+import worker  # noqa: E402
+
+
+@pytest.fixture
+def aws_env():
+    with mock_aws():
+        s3, sqs = boto3.client("s3"), boto3.client("sqs")
+        s3.create_bucket(Bucket="uploads")
+        url = sqs.create_queue(QueueName="jobs")["QueueUrl"]
+        boto3.client("dynamodb").create_table(
+            TableName="results",
+            KeySchema=[{"AttributeName": "job_id", "KeyType": "HASH"}],
+            AttributeDefinitions=[{"AttributeName": "job_id", "AttributeType": "S"}],
+            BillingMode="PAY_PER_REQUEST",
+        )
+        table = boto3.resource("dynamodb").Table("results")
+        yield s3, sqs, url, table
+
+
+def send_and_receive(sqs, url, body):
+    sqs.send_message(QueueUrl=url, MessageBody=body)
+    return sqs.receive_message(QueueUrl=url)["Messages"][0]
 
 
 def test_compute_stats():
-    assert compute_stats(b"")["lines"] == 0
-    assert compute_stats(b"")["words"] == 0
-    assert compute_stats(b"")["bytes"] == 0
-
-    raw = "Salut tout le monde\r\nDeuxième ligne\r\n".encode("utf-8")
-    stats = compute_stats(raw)
-    assert stats["lines"] == 2
-    assert stats["words"] == 6
-    assert stats["bytes"] == len(raw)
-    assert stats["sha256"] == hashlib.sha256(raw).hexdigest()
+    data = b"un deux trois\nquatre\n"
+    assert worker.compute_stats(data) == {
+        "lines": 2, "words": 4, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+    }
 
 
-@mock_aws
-def test_handle_success_and_missing_and_invalid():
-    region = "us-east-1"
-    bucket = "nova-rapports"
-    table_name = "rapports_jobs"
+def test_compute_stats_binary_does_not_crash():
+    stats = worker.compute_stats(bytes(range(256)))
+    assert stats["bytes"] == 256
 
-    s3 = boto3.client("s3", region_name=region)
-    sqs = boto3.client("sqs", region_name=region)
-    ddb = boto3.resource("dynamodb", region_name=region)
 
-    s3.create_bucket(Bucket=bucket)
-    queue_url = sqs.create_queue(QueueName="rapports")["QueueUrl"]
-    table = ddb.create_table(
-        TableName=table_name,
-        KeySchema=[{"AttributeName": "job_id", "KeyType": "HASH"}],
-        AttributeDefinitions=[{"AttributeName": "job_id", "AttributeType": "S"}],
-        BillingMode="PAY_PER_REQUEST",
-    )
+def test_valid_message_gives_done(aws_env):
+    s3, sqs, url, table = aws_env
+    s3.put_object(Bucket="uploads", Key="j1/a.txt", Body=b"a b\nc\n")
+    msg = send_and_receive(sqs, url, json.dumps({"job_id": "j1", "bucket": "uploads", "key": "j1/a.txt"}))
+    worker.handle(msg, sqs, url, s3, table)
+    item = table.get_item(Key={"job_id": "j1"})["Item"]
+    assert item["status"] == "DONE"
+    assert (item["lines"], item["words"], item["bytes"]) == (2, 3, 6)
+    assert item["filename"] == "a.txt"
+    # le message a été supprimé de la queue
+    attrs = sqs.get_queue_attributes(QueueUrl=url, AttributeNames=["All"])["Attributes"]
+    assert attrs["ApproximateNumberOfMessages"] == "0"
+    assert attrs["ApproximateNumberOfMessagesNotVisible"] == "0"
 
-    cfg = Config(region=region, endpoint_url=None, bucket=bucket, queue_url=queue_url, table_name=table_name)
 
-    # 1. Succès
-    s3.put_object(Bucket=bucket, Key="k1.txt", Body=b"un deux trois")
-    table.put_item(Item={"job_id": "j1", "status": "PENDING"})
-    sqs.send_message(QueueUrl=queue_url, MessageBody=json.dumps({"job_id": "j1", "s3_key": "k1.txt"}))
-    m1 = sqs.receive_message(QueueUrl=queue_url, MaxNumberOfMessages=1)["Messages"][0]
+def test_missing_object_gives_failed(aws_env):
+    s3, sqs, url, table = aws_env
+    msg = send_and_receive(sqs, url, json.dumps({"job_id": "j2", "bucket": "uploads", "key": "j2/absent"}))
+    worker.handle(msg, sqs, url, s3, table)
+    item = table.get_item(Key={"job_id": "j2"})["Item"]
+    assert item["status"] == "FAILED"
+    assert "introuvable" in item["error"]
 
-    before_ok = jobs_processed_total._value.get()
-    assert handle(m1, s3, sqs, table, cfg) == "done"
-    assert jobs_processed_total._value.get() == before_ok + 1
-    assert table.get_item(Key={"job_id": "j1"})["Item"]["status"] == "DONE"
 
-    # 2. Fichier absent -> FAILED
-    table.put_item(Item={"job_id": "j2", "status": "PENDING"})
-    sqs.send_message(QueueUrl=queue_url, MessageBody=json.dumps({"job_id": "j2", "s3_key": "absent.txt"}))
-    m2 = sqs.receive_message(QueueUrl=queue_url, MaxNumberOfMessages=1)["Messages"][0]
+def test_invalid_json_is_retried_not_crashing(aws_env):
+    s3, sqs, url, table = aws_env
+    msg = send_and_receive(sqs, url, "ceci n'est pas du JSON")
+    worker.handle(msg, sqs, url, s3, table)  # ne doit pas lever d'exception
+    # visibilité remise à 0 : le message est immédiatement re-livrable (puis DLQ)
+    again = sqs.receive_message(QueueUrl=url)["Messages"]
+    assert again[0]["Body"] == "ceci n'est pas du JSON"
 
-    before_fail = jobs_failed_total.labels(reason="missing_file")._value.get()
-    assert handle(m2, s3, sqs, table, cfg) == "failed"
-    assert jobs_failed_total.labels(reason="missing_file")._value.get() == before_fail + 1
-    assert table.get_item(Key={"job_id": "j2"})["Item"]["status"] == "FAILED"
 
-    # 3. Message illisible -> retry (non supprimé)
-    sqs.send_message(QueueUrl=queue_url, MessageBody="pas-du-json")
-    m3 = sqs.receive_message(QueueUrl=queue_url, MaxNumberOfMessages=1)["Messages"][0]
-    assert handle(m3, s3, sqs, table, cfg) == "retry"
+def test_sigterm_stops_loop():
+    worker.running = True
+    worker.stop(15, None)
+    assert worker.running is False
