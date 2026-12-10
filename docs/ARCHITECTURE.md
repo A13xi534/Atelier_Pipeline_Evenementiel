@@ -67,6 +67,9 @@ sequenceDiagram
 
 > 📝 **À compléter par le rôle Plateforme** (PR relue par l'équipe) : pourquoi ce découpage ? Quel risque évite-t-il ?
 
+Ce découpage isole les données et les traitements internes sur le réseau `back` (défense en profondeur) : ni `floci` (S3, SQS, DynamoDB) ni le `worker` ne sont joignables depuis le réseau `front`. En cas de compromission d'un service exposé sur `front` (ex. Grafana), l'attaquant ne peut pas atteindre directement Floci ou le worker ; seuls `api` et `prometheus` servent de pont contrôlé entre `front` et `back`.
+
+
 ## Stockage
 
 | Volume | Type | Contenu |
