@@ -7,7 +7,7 @@
 | Login GitHub | Rôle(s) | Prénom Nom |
 |---|---|---|
 | @yvngxjunior | API | Charlestone-Junior MAPAKOU |
-| @kemixx | Worker | Kemi Mav |
+| @kemimavioga-ship-it | Worker | Kemi Mav |
 | @Stormrider78 | Plateforme | Axel LÊ HÛU |
 | @A13xi534 | CI & Ops | Alexis Delporte |
 
