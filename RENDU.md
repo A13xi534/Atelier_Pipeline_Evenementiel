@@ -4,7 +4,7 @@
 > membre**. Réponses courtes et précises : 3 à 6 lignes, avec une commande ou un extrait de
 > code quand c'est utile. Le post-mortem est rédigé ensemble.
 
-**Équipe** : … · **Dépôt** : … · **Release** : `v1.0.0`
+**Équipe** : Equipe ACM · **Dépôt** : https://github.com/A13xi534/Atelier_Pipeline_Evenementiel · **Release** : `v1.0.0`
 
 ---
 
@@ -62,41 +62,41 @@
 
 > …
 
-## 4. Rôle CI & Ops — @…
+## 4. Rôle CI & Ops — @A13xi534
 
 **Q1.** Pourquoi scanner l'image **avant** de la pousser sur GHCR, et pas après ?
 
-> …
+> Scanner avant le push (`build` → artefact tarball → `scan` Trivy bloquant → `e2e` → `push`) empêche toute image vulnérable (`CRITICAL` corrigée) d'atteindre le registre (principe *shift-left* / *quality gate*). Scanner après exposerait temporairement une image compromise sur GHCR, qui pourrait être tirée par un déploiement avant son retrait.
 
 **Q2.** Pourquoi la protection de `main` exige-t-elle le job `ci-ok` plutôt que directement `e2e` ? (Indice : que vaut un job *sauté* pour GitHub ?)
 
-> …
+> Pour la protection de branche GitHub, un job passé à l'état `skipped` (par exemple `e2e` sauté parce que `lint` ou `scan` a échoué) est évalué comme **réussi**. Le job agrégateur `ci-ok` (`if: always()`, `needs: [lint, unit-tests, build, scan, e2e]`) vérifie explicitement que chaque job requis vaut exactement `success`, garantissant un contrôle unique et fiable.
 
 **Q3.** Pourquoi Prometheus utilise-t-il `tasks.api` en Swarm et pas `api` ?
 
-> …
+> En Docker Swarm, `api` résout vers une **VIP unique** (load-balancer interne) : Prometheus ne scraperait qu'un seul replica choisi aléatoirement à chaque collecte. Avec `tasks.api` (via `dns_sd_configs`, type `A`), le DNS interne renvoie les **IP individuelles de chaque replica**, ce qui permet de scraper et distinguer chaque conteneur par son label `instance`.
 
 **Q4.** Collez une capture (ou la requête PromQL) du panel Grafana le plus utile pendant `./scripts/load.sh`, et expliquez ce qu'il montre.
 
-> …
+> Requête PromQL : `rate(jobs_processed_total[1m])` (panel *« Jobs traités / échoués par instance Worker »* dans `observability/grafana/dashboards/pipeline.json`, couplé à `sum(rate(uploads_total[1m]))` et `histogram_quantile(0.95, sum by (le) (rate(job_processing_seconds_bucket[5m])))`). Pendant `./scripts/load.sh 200 8`, il affiche deux courbes distinctes (une par `instance` découverte via `tasks.worker`), confirmant que les 2 replicas du worker se partagent les 200 jobs SQS en parallèle sans erreur.
 
 ## 5. Questions d'équipe
 
 **E1.** Décrivez le rolling update de l'API (version affichée par `/healthz` avant/après) et le rollback sur l'image cassée : commandes, durée, y a-t-il eu une coupure ?
 
-> …
+> Stack déployée en `1.0.0` via `./scripts/swarm-up.sh` (`api 2/2`, `worker 2/2`), supervisée en continu par `while true; do curl -s localhost:8000/healthz; echo; sleep 0.5; done`. Le rolling update (`TAG=1.1.0 docker compose build api && TAG=1.1.0 docker compose push api && docker service update --image localhost:5000/pipeline-api:1.1.0 pipeline_api`) a fait coexister `1.0.0` et `1.1.0` (`order: start-first`, `parallelism: 1`) puis basculé sur `{"status":"ok","version":"1.1.0"}` sans aucune coupure. Le déploiement de l'image cassée (`CMD ["false"]`, tag `broken`) a déclenché le rollback automatique (`failure_action: rollback`, `monitor: 30s`) : `docker service inspect pipeline_api --format '{{.UpdateStatus.State}} {{.Spec.TaskTemplate.ContainerSpec.Image}}'` a renvoyé `rollback_completed localhost:5000/pipeline-api:1.1.0`, toujours sans erreur côté client.
 
 **E2.** Quelle modification du contrat (`docs/CONTRAT.md`) avez-vous dû négocier entre rôles ? Lien vers l'issue ou la PR.
 
-> …
+> Issue #3 (*Contrat d'interface v1*), PR #14 (rédaction) et PR #24 (validation finale). Nous avons aligné les variables d'environnement (`BUCKET_NAME`, `QUEUE_NAME`, `TABLE_NAME` au lieu de `S3_BUCKET`/`SQS_QUEUE_URL`/`DYNAMODB_TABLE`), le schéma exact du message SQS (`job_id`, `bucket`, `key`, `submitted_at`), la lecture des Docker secrets (`/run/secrets/`) et le libellé `introuvable` de `PermanentError` entre API, Worker, Plateforme et CI.
 
 **E3.** Quelle review vous a fait trouver un vrai problème ? Lien vers le commentaire.
 
-> …
+> Deux reviews décisives : sur la PR #10 (https://github.com/A13xi534/Atelier_Pipeline_Evenementiel/pull/10), détection de placeholders `@SON_LOGIN` non remplacés et de ~260 lignes d'aide `less` dans `EQUIPE.md` ; et sur la PR #17 (https://github.com/A13xi534/Atelier_Pipeline_Evenementiel/pull/17), détection d'un `worker.py` hors contrat (`S3_BUCKET`, `read_secret()` supprimé, signatures incompatibles avec `test_worker.py`) et d'un `Dockerfile` non épinglé avec `curl`, corrigés avant merge (commit `75d9039`).
 
 **E4.** Si vous deviez passer de 1 à 3 nœuds Swarm, que faudrait-il changer (registry, volumes, Floci…) ?
 
-> …
+> (1) **Registry** : remplacer `localhost:5000` (locale à un nœud) par une registry partagée accessible depuis tous les nœuds (ex. GHCR ou registry TLS privée). (2) **Volumes & Floci** : les named volumes locaux ne sont pas répliqués entre nœuds ; il faudrait soit contraindre Floci/Prometheus/Grafana sur un nœud dédié (`placement.constraints`), soit utiliser un stockage partagé (NFS / volume distribué) ou les services AWS managés. (3) **Cluster** : ouvrir les ports Swarm inter-nœuds (`2377`, `7946`, `4789`), répartir les replicas `api`/`worker` sur plusieurs nœuds (`spread`) et prévoir 3 managers pour le quorum Raft.
 
 ## 6. Post-mortem d'incident (séquence 4)
 
