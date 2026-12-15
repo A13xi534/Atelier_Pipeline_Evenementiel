@@ -8,23 +8,23 @@
 
 ---
 
-## 1. Rôle API — @…
+## 1. Rôle API — @yvngxjunior
 
 **Q1.** Pourquoi `POST /upload` renvoie-t-il `202 Accepted` et pas `200 OK` ? Que doit faire le client ensuite ?
 
-> …
+> Le traitement du fichier (calcul des lignes, mots, octets et SHA-256) est asynchrone et délégué au worker via SQS : l'API n'a pas encore le résultat au moment où elle répond. `202 Accepted` indique que le dépôt est bien enregistré et pris en charge ; le client récupère le `job_id` retourné et interroge périodiquement `GET /status/<job_id>` jusqu'à obtenir `DONE` ou `FAILED`.
 
 **Q2.** Dans quel ordre l'API écrit-elle dans S3, DynamoDB et SQS ? Que se passerait-il si on envoyait le message SQS **avant** d'écrire `PENDING` ?
 
-> …
+> L'ordre est strictement **① S3 (`put_object`) → ② DynamoDB (`put_item` `PENDING`) → ③ SQS (`send_message`)**. Si on envoyait le message SQS avant S3 ou DynamoDB, le worker (très rapide) pourrait consommer le message avant que le fichier existe dans S3 (`NoSuchKey` → `FAILED`), ou voir son état `DONE` écrasé par un `PENDING` écrit trop tard par l'API (condition de course).
 
 **Q3.** Comment l'API obtient-elle ses identifiants AWS en compose, puis en Swarm ? Pourquoi garder un « repli » sur les variables d'environnement ?
 
-> …
+> La fonction `read_secret()` lit d'abord le fichier monté par Docker Swarm dans `/run/secrets/aws_access_key_id` et `/run/secrets/aws_secret_access_key`, puis bascule sur `os.environ.get(...)` si le fichier est absent. En `compose` (dev local et tests CI), les Docker secrets n'existent pas : le repli sur les variables d'environnement permet d'utiliser exactement la même image en dev, en tests unitaires (`moto`) et en production Swarm.
 
 **Q4.** Comparez `docker history` de votre image avant / après le multi-stage. Qu'est-ce qui a disparu de l'image finale, et pourquoi la taille ne baisse-t-elle pas autant qu'espéré ?
 
-> …
+> Avec le multi-stage (`python:3.12.16-trixie` en `builder` → `python:3.12.16-slim-trixie` en final), tous les outils de compilation (gcc, headers, cache `pip`, `__pycache__`) ont disparu et l'image est tombée à **180 Mo** (< 200 Mo). La réduction reste néanmoins limitée car la base Debian slim + l'interpréteur Python 3.12 + les bibliothèques `boto3`/`botocore` (qui embarquent les définitions JSON des services AWS) représentent déjà l'essentiel du poids.
 
 ## 2. Rôle Worker — @…
 
