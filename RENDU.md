@@ -87,6 +87,35 @@
 
 > Stack déployée en `1.0.0` via `./scripts/swarm-up.sh` (`api 2/2`, `worker 2/2`), supervisée en continu par `while true; do curl -s localhost:8000/healthz; echo; sleep 0.5; done`. Le rolling update (`TAG=1.1.0 docker compose build api && TAG=1.1.0 docker compose push api && docker service update --image localhost:5000/pipeline-api:1.1.0 pipeline_api`) a fait coexister `1.0.0` et `1.1.0` (`order: start-first`, `parallelism: 1`) puis basculé sur `{"status":"ok","version":"1.1.0"}` sans aucune coupure. Le déploiement de l'image cassée (`CMD ["false"]`, tag `broken`) a déclenché le rollback automatique (`failure_action: rollback`, `monitor: 30s`) : `docker service inspect pipeline_api --format '{{.UpdateStatus.State}} {{.Spec.TaskTemplate.ContainerSpec.Image}}'` a renvoyé `rollback_completed localhost:5000/pipeline-api:1.1.0`, toujours sans erreur côté client.
 
+**Preuves (sorties réelles, Codespace de @yvngxjunior) :**
+
+*Rolling update `1.0.0` → `1.1.0`* : `curl /healthz` en boucle (toutes les 0,5 s) montre les deux versions qui coexistent pendant la mise à jour (`order: start-first`, 2 replicas), puis la bascule complète sur `1.1.0`. Aucune réponse en erreur ni vide.
+
+```text
+{"status":"ok","version":"1.0.0"}
+{"status":"ok","version":"1.1.0"}
+{"status":"ok","version":"1.0.0"}
+{"status":"ok","version":"1.1.0"}
+...
+{"status":"ok","version":"1.1.0"}
+{"status":"ok","version":"1.1.0"}
+```
+
+*Rollback sur l'image cassée* (`CMD ["false"]`, tag `broken`) : les tâches `broken` sortent en erreur (`non-zero exit (1)`) et Swarm revient automatiquement à `1.1.0`. La boucle `curl` n'a renvoyé que `{"status":"ok","version":"1.1.0"}`, sans erreur côté client.
+
+```text
+$ docker service inspect pipeline_api --format '{{.UpdateStatus.State}} {{.Spec.TaskTemplate.ContainerSpec.Image}}'
+rollback_completed localhost:5000/pipeline-api:1.1.0
+
+$ docker service ps pipeline_api
+NAME                 IMAGE                                DESIRED STATE   CURRENT STATE                 ERROR
+pipeline_api.1       localhost:5000/pipeline-api:1.1.0    Running         Running 3 minutes ago
+ \_ pipeline_api.1   localhost:5000/pipeline-api:1.0.0    Shutdown        Shutdown 3 minutes ago
+pipeline_api.2       localhost:5000/pipeline-api:broken   Shutdown        Shutdown about a minute ago
+ \_ pipeline_api.2   localhost:5000/pipeline-api:broken   Shutdown        Failed about a minute ago     "task: non-zero exit (1)"
+ \_ pipeline_api.2   localhost:5000/pipeline-api:1.1.0    Running         Running 3 minutes ago
+```
+
 **E2.** Quelle modification du contrat (`docs/CONTRAT.md`) avez-vous dû négocier entre rôles ? Lien vers l'issue ou la PR.
 
 > Issue #3 (*Contrat d'interface v1*), PR #14 (rédaction) et PR #24 (validation finale). Nous avons aligné les variables d'environnement (`BUCKET_NAME`, `QUEUE_NAME`, `TABLE_NAME` au lieu de `S3_BUCKET`/`SQS_QUEUE_URL`/`DYNAMODB_TABLE`), le schéma exact du message SQS (`job_id`, `bucket`, `key`, `submitted_at`), la lecture des Docker secrets (`/run/secrets/`) et le libellé `introuvable` de `PermanentError` entre API, Worker, Plateforme et CI.
