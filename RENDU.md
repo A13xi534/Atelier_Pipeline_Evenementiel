@@ -26,23 +26,15 @@
 
 > Avec le multi-stage (`python:3.12.16-trixie` en `builder` → `python:3.12.16-slim-trixie` en final), tous les outils de compilation (gcc, headers, cache `pip`, `__pycache__`) ont disparu et l'image est tombée à **180 Mo** (< 200 Mo). La réduction reste néanmoins limitée car la base Debian slim + l'interpréteur Python 3.12 + les bibliothèques `boto3`/`botocore` (qui embarquent les définitions JSON des services AWS) représentent déjà l'essentiel du poids.
 
-## 2. Rôle Worker — @…
+## 2. Rôle Worker — @kemixx
 
 **Q1.** Que se passe-t-il si le worker plante **entre** `receive_message` et `delete_message` ? Le fichier est-il perdu ? Peut-il être traité deux fois ?
 
-> …
+> Le fichier n'est **pas perdu** : il reste dans S3 et le message reste dans SQS. À l'expiration du `VisibilityTimeout`, le message redevient automatiquement visible dans la queue et un autre worker le reprend. Oui, il peut être traité deux fois (garantie *at-least-once* de SQS) : l'écriture `put_item` dans DynamoDB sur la clé `job_id` étant idempotente, le résultat final reste cohérent.
 
 **Q2.** Quelle différence faites-vous entre une erreur « définitive » (→ `FAILED`) et une erreur « passagère » (→ retry puis DLQ) ? Donnez un exemple de chaque.
 
-> …
-
-**Q3.** Pourquoi un long polling (`WaitTimeSeconds=10`) plutôt qu'une boucle `receive_message` + `sleep(1)` ?
-
-> …
-
-**Q4.** Avec 2 replicas du worker en Swarm, comment SQS évite-t-il qu'un même message soit traité par les deux en même temps ? Montrez-le avec une requête PromQL.
-
-> …
+> Une **erreur définitive** (`PermanentError`) ne pourra jamais réussir même en réessayant : par exemple un fichier S3 inexistant (`NoSuchKey`). Le worker écrit `status=FAILED` avec le motif dans DynamoDB et supprime le message de SQS. Une **erreur passagère ou un message illisible** (ex. JSON malformé ou Floci temporairement injoignable) appelle `change_message_visibility(VisibilityTimeout=0)` pour un nouvel essai ; après `maxReceiveCount=3` échecs, SQS déplace le message en DLQ (`jobs-dlq`) sans jamais bloquer ni faire planter le worker.
 
 ## 3. Rôle Plateforme — @…
 
