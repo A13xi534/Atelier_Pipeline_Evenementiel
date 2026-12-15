@@ -44,23 +44,23 @@
 
 > …
 
-## 3. Rôle Plateforme — @…
+## 3. Rôle Plateforme — @Stormrider78
 
 **Q1.** Pourquoi le worker n'est-il **pas** sur le réseau `front` ? Quel risque concret cela évite-t-il ?
 
-> …
+> Le worker n'a aucune raison d'être exposé aux utilisateurs : il consomme uniquement SQS, S3 et DynamoDB sur `back` et expose ses métriques en interne à Prometheus (qui est sur `front` et `back`). L'isoler sur `back` applique le principe de moindre privilège et évite qu'un attaquant compromettant un service exposé sur `front` puisse atteindre directement le worker ou Floci.
 
 **Q2.** Named volume ou bind mount : lequel avez-vous utilisé pour quoi, et pourquoi ?
 
-> …
+> Les **named volumes** (`floci-data`, `prometheus-data`, `grafana-data`, `portainer-data`) servent aux données persistantes gérées par Docker (survivent à `docker compose down` et évitent les problèmes de droits d'accès). Les **bind mounts en lecture seule (`:ro`)** en `compose` (remplacés par des **`docker configs` immuables** en Swarm) servent aux fichiers de configuration versionnés dans Git (`init-aws.sh`, `prometheus.yml`, provisioning Grafana). Enfin, un **`tmpfs`** sur `/tmp` est utilisé pour le stockage temporaire avec `read_only: true`.
 
 **Q3.** Pourquoi `docker stack deploy` a-t-il besoin d'une registry, alors que `docker compose` non ?
 
-> …
+> `docker compose` tourne sur une seule machine locale et peut donc construire les images sur place via la directive `build:`. En mode Swarm, `docker stack deploy` orchestre potentiellement plusieurs nœuds distants qui doivent tous pouvoir tirer la même image immuable par son tag : la directive `build:` est donc ignorée et une registry (ici `localhost:5000` en local ou GHCR) est obligatoire.
 
 **Q4.** Les Docker secrets n'existent qu'en mode Swarm. Où se trouve le secret dans le conteneur, et en quoi est-ce mieux qu'une variable d'environnement ?
 
-> …
+> Dans le conteneur Swarm, chaque secret est monté comme un fichier en mémoire (tmpfs) dans `/run/secrets/<nom>` (ici `/run/secrets/aws_access_key_id` et `/run/secrets/aws_secret_access_key`). Contrairement à une variable d'environnement, un secret n'apparaît pas dans `docker inspect`, n'est pas hérité par les processus enfants et risque beaucoup moins de fuiter dans des logs ou des dumps d'erreur.
 
 ## 4. Rôle CI & Ops — @A13xi534
 
