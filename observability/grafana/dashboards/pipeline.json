@@ -1,6 +1,6 @@
 {
   "uid": "pipeline",
-  "title": "Pipeline événementiel",
+  "title": "Pipeline evenementiel",
   "tags": ["pipeline"],
   "timezone": "browser",
   "schemaVersion": 39,
@@ -11,7 +11,7 @@
     {
       "id": 1,
       "type": "timeseries",
-      "title": "Débit d'uploads (uploads/s)",
+      "title": "Debit d'uploads (uploads/s)",
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "gridPos": { "x": 0, "y": 0, "w": 12, "h": 8 },
       "fieldConfig": { "defaults": { "unit": "reqps" }, "overrides": [] },
@@ -28,7 +28,7 @@
     {
       "id": 2,
       "type": "timeseries",
-      "title": "Requêtes HTTP API par code",
+      "title": "Requetes HTTP API par code",
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "gridPos": { "x": 12, "y": 0, "w": 12, "h": 8 },
       "fieldConfig": { "defaults": { "unit": "reqps" }, "overrides": [] },
@@ -45,7 +45,7 @@
     {
       "id": 3,
       "type": "timeseries",
-      "title": "Jobs traités / échoués par instance Worker",
+      "title": "Jobs traites / echoues par instance Worker",
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "gridPos": { "x": 0, "y": 8, "w": 12, "h": 8 },
       "fieldConfig": { "defaults": { "unit": "ops" }, "overrides": [] },
@@ -55,13 +55,13 @@
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "prometheus" },
           "expr": "rate(jobs_processed_total[1m])",
-          "legendFormat": "OK — {{instance}}"
+          "legendFormat": "OK - {{instance}}"
         },
         {
           "refId": "B",
           "datasource": { "type": "prometheus", "uid": "prometheus" },
           "expr": "rate(jobs_failed_total[1m])",
-          "legendFormat": "KO — {{instance}}"
+          "legendFormat": "KO - {{instance}}"
         }
       ]
     },
@@ -85,7 +85,7 @@
     {
       "id": 5,
       "type": "timeseries",
-      "title": "Taille des fichiers uploadés (p95)",
+      "title": "Taille des fichiers uploades (p95)",
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "gridPos": { "x": 0, "y": 16, "w": 12, "h": 8 },
       "fieldConfig": { "defaults": { "unit": "bytes" }, "overrides": [] },
@@ -102,7 +102,7 @@
     {
       "id": 6,
       "type": "stat",
-      "title": "Cumul des jobs (traités / échoués)",
+      "title": "Cumul des jobs (traites / echoues)",
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "gridPos": { "x": 12, "y": 16, "w": 12, "h": 8 },
       "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
@@ -112,13 +112,13 @@
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "prometheus" },
           "expr": "sum(jobs_processed_total)",
-          "legendFormat": "Traités"
+          "legendFormat": "Traites"
         },
         {
           "refId": "B",
           "datasource": { "type": "prometheus", "uid": "prometheus" },
           "expr": "sum(jobs_failed_total)",
-          "legendFormat": "Échoués"
+          "legendFormat": "Echoues"
         }
       ]
     }
